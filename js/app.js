@@ -273,7 +273,7 @@ function makeItemEl(thumbHTML) {
 function thumbFor(file, kind, allowVideo) {
   if (kind === 'image') {
     const url = URL.createObjectURL(file);
-    return { url, html: `<img src="${url}" alt="" loading="lazy" decoding="async">` };
+    return { url, html: `<img src="${url}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith('🖼️')">` };
   }
   if (kind === 'video' && allowVideo) {
     const url = URL.createObjectURL(file);
@@ -411,7 +411,6 @@ function updateButtons() {
   $('saveBtn').disabled = busy || !has;
   $('clearBtn').disabled = busy || !has;
   $('stopBtn').hidden = !busy;
-  $('fileInput').disabled = busy;
   $('saveAllBtn').disabled = !received.length;
   $('shareAllBtn').hidden = !(isMobile && received.length && canShareFiles(received.map((r) => r.file)));
 }
@@ -475,6 +474,12 @@ async function compressAll() {
   return !ctl.cancelled;
 }
 
+const waitingToSend = () => queue.some((it) => it.status === 'ready' || it.status === 'compressed');
+
+function maybeAutoSend() {
+  if ($('autoSend').checked && link.connected && !busy && waitingToSend()) sendAll();
+}
+
 async function sendAll() {
   if (!link.connected) {
     toast('먼저 기기를 연결하세요. (상단 "연결 화면")');
@@ -487,6 +492,7 @@ async function sendAll() {
   setBusy(true);
   sendStats = { t0: performance.now(), bytesDone: 0, count: 0, total: list.length, current: null };
   const prep = (it) => prepare(it, ctl).catch(() => {});
+  let ok = false;
   try {
     // 다음 파일 압축을 현재 파일 전송과 동시에 진행
     let next = prep(list[0]);
@@ -522,6 +528,7 @@ async function sendAll() {
     if (!ctl.cancelled) {
       const sec = (performance.now() - sendStats.t0) / 1000;
       toast(`✓ ${sendStats.count}개 전송 완료 (${fmtBytes(sendStats.bytesDone)}, ${sec.toFixed(1)}초)`, 5000);
+      ok = true;
     }
   } catch (e) {
     if (!ctl.cancelled) toast('전송 실패: ' + e.message, 5000);
@@ -532,6 +539,8 @@ async function sendAll() {
     setBusy(false);
     updateSummary();
   }
+  // 보내는 동안 새로 고른 파일이 있으면 이어서 전송
+  if (ok) setTimeout(maybeAutoSend, 0);
 }
 
 async function saveLocal() {
@@ -631,14 +640,22 @@ link.addEventListener('rx-done', (e) => {
 });
 
 // ───────── 이벤트 연결 ─────────
-$('fileInput').addEventListener('change', (e) => {
-  addFiles(e.target.files);
-  e.target.value = '';
+for (const id of ['fileInput', 'anyFileInput']) {
+  $(id).addEventListener('change', (e) => {
+    addFiles(e.target.files);
+    e.target.value = '';
+    maybeAutoSend();
+  });
+}
+
+// "선택하면 바로 전송": 연결돼 있으면 파일을 고르자마자 전송 시작
+$('autoSend').checked = localStorage.getItem('fmt-autosend') !== '0';
+$('autoSend').addEventListener('change', (e) => {
+  localStorage.setItem('fmt-autosend', e.target.checked ? '1' : '0');
+  maybeAutoSend();
 });
-$('anyFileInput').addEventListener('change', (e) => {
-  addFiles(e.target.files);
-  e.target.value = '';
-});
+$('iosHint').hidden = !/iPhone|iPad|iPod/.test(navigator.userAgent) &&
+  !(/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 const drop = $('drop');
 for (const ev of ['dragenter', 'dragover']) {
@@ -652,9 +669,9 @@ for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, () => drop
 document.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.files.length) return;
   e.preventDefault();
-  if (busy) return;
   if ($('mainView').hidden) { showView('main'); }
   addFiles(e.dataTransfer.files);
+  maybeAutoSend();
 });
 
 $('sendBtn').addEventListener('click', sendAll);

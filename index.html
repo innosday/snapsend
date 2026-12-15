@@ -64,11 +64,16 @@
         <div class="card">
           <h2>보내기</h2>
           <label class="drop" id="drop">
-            <input type="file" id="fileInput" multiple accept="image/*,video/*">
+            <!-- image/heic 를 명시하면 iPhone Safari 가 HEIC→JPEG 변환을 건너뛰어 선택이 빨라짐 -->
+            <input type="file" id="fileInput" multiple accept="image/*,video/*,image/heic,image/heif,.heic,.heif">
             <span class="drop-title">📷 사진·동영상 선택</span>
             <small class="muted">PC에서는 여기로 끌어다 놓아도 돼요</small>
           </label>
-          <p class="right"><label class="link-btn">다른 종류 파일 선택<input type="file" id="anyFileInput" multiple hidden></label></p>
+          <div class="pick-opts">
+            <label><input type="checkbox" id="autoSend"> 선택하면 바로 전송</label>
+            <label class="link-btn">다른 종류 파일 선택<input type="file" id="anyFileInput" multiple hidden></label>
+          </div>
+          <p class="hint" id="iosHint" hidden>💡 iPhone: 사진 선택 화면 위쪽 <b>옵션</b> → 형식을 <b>현재</b>로 바꾸면 "준비 중" 시간이 줄어요.</p>
 
           <div class="opts">
             <div class="opts-title">용량 줄이기</div>

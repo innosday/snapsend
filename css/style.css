@@ -121,6 +121,7 @@ button.small { padding: 6px 10px; min-height: 34px; font-size: .85rem; }
 .drop input { display: none; }
 .drop-title { font-size: 1.1rem; font-weight: 700; }
 
+.pick-opts { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: .9rem; }
 .opts { margin-top: 10px; }
 .opts-title { font-weight: 700; font-size: .92rem; margin-bottom: 6px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
