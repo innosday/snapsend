@@ -130,6 +130,7 @@ async function doJoin(code) {
   try {
     await link.join(code);
     localStorage.setItem('fmt-last-code', code);
+    sessionStorage.setItem('fmt-join', code); // 페이지가 다시 열리면 자동 재연결
   } catch (e) {
     console.error(e);
     setStatus($('joinStatus'), e.message || String(e), 'err');
@@ -270,11 +271,52 @@ function makeItemEl(thumbHTML) {
   return li;
 }
 
+// 썸네일은 작은 JPEG 로 따로 만들어서 표시 (원본 사진을 그대로 <img> 로 띄우면
+// 장당 수십 MB 메모리를 써서 iPhone Safari 가 페이지를 강제로 다시 불러올 수 있음)
+const THUMB = 112;
+let thumbChain = Promise.resolve();
+function fillSmallThumb(file, thumbEl) {
+  thumbChain = thumbChain.then(async () => {
+    if (!thumbEl.isConnected) return;
+    let src = null;
+    let tmpUrl = null;
+    try {
+      try {
+        src = await createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: THUMB * 2, resizeQuality: 'medium' });
+      } catch {
+        tmpUrl = URL.createObjectURL(file);
+        src = await new Promise((res, rej) => {
+          const img = new Image();
+          img.onload = () => res(img);
+          img.onerror = rej;
+          img.src = tmpUrl;
+        });
+      }
+      const w = src.width;
+      const h = src.height;
+      const sc = Math.min(1, (THUMB * 2) / Math.min(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * sc));
+      c.height = Math.max(1, Math.round(h * sc));
+      c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.7));
+      if (!blob || !thumbEl.isConnected) return;
+      const url = URL.createObjectURL(blob);
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = url;
+      thumbEl.replaceChildren(img);
+    } catch {
+      /* 표시할 수 없는 형식(PC 의 HEIC 등) → 아이콘 유지 */
+    } finally {
+      src?.close?.();
+      if (tmpUrl) URL.revokeObjectURL(tmpUrl);
+    }
+  });
+}
+
 function thumbFor(file, kind, allowVideo) {
-  if (kind === 'image') {
-    const url = URL.createObjectURL(file);
-    return { url, html: `<img src="${url}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith('🖼️')">` };
-  }
+  if (kind === 'image') return { url: null, html: '🖼️', lazyImage: true };
   if (kind === 'video' && allowVideo) {
     const url = URL.createObjectURL(file);
     return { url, html: `<video src="${url}#t=0.1" muted playsinline preload="metadata"></video>` };
@@ -288,11 +330,12 @@ function addFiles(files) {
     const th = thumbFor(file, kind, false);
     const it = { id: ++seq, file, kind, out: null, outKey: null, note: '', status: 'ready', progress: 0, speed: 0, url: th.url };
     it.el = makeItemEl(th.html);
+    if (th.lazyImage) fillSmallThumb(file, it.el.querySelector('.thumb'));
     it.el.querySelector('.name').textContent = file.name;
     it.el.querySelector('.side').addEventListener('click', (e) => {
       const act = e.target.closest('button')?.dataset.act;
       if (act === 'remove') removeItem(it);
-      if (act === 'save' && it.out) saveFile(it.out);
+      if (act === 'save' && it.out && !it.out.stub) saveFile(it.out);
     });
     queue.push(it);
     $('queue').appendChild(it.el);
@@ -359,7 +402,7 @@ function updateItem(it) {
   }
   meta.innerHTML = html;
 
-  const canSave = it.out && !stale && it.out !== it.file;
+  const canSave = it.out && !stale && it.out !== it.file && !it.out.stub;
   side.innerHTML = (canSave ? '<button data-act="save" title="압축된 파일 저장">⬇</button>' : '') +
     (!busy ? '<button data-act="remove" title="목록에서 빼기">✕</button>' : '');
 }
@@ -425,7 +468,8 @@ function setBusy(on) {
 /** 필요하면 압축. 압축 결과(또는 원본)를 it.out 에 저장 */
 async function prepare(it, ctl) {
   const key = keyFor(it);
-  if (it.out && it.outKey === key) return;
+  if (it.out && !it.out.stub && it.outKey === key) return;
+  const wasSent = it.status === 'sent';
   if (key === 'orig') {
     it.out = it.file;
     it.outKey = key;
@@ -452,7 +496,7 @@ async function prepare(it, ctl) {
     it.note = '압축 실패 → 원본 전송';
   }
   it.outKey = key;
-  it.status = 'compressed';
+  it.status = wasSent ? 'sent' : 'compressed';
   scheduleUpdate(it);
 }
 
@@ -462,7 +506,7 @@ async function compressAll() {
   try {
     for (const it of queue) {
       if (ctl.cancelled) break;
-      if (it.status === 'sent') continue;
+      if (it.status === 'sent' && !it.out?.stub) continue;
       await prepare(it, ctl);
     }
   } catch (e) {
@@ -521,6 +565,7 @@ async function sendAll() {
       }
       it.status = 'sent';
       sendStats.bytesDone += it.out.size;
+      if (it.out !== it.file) it.out = { stub: true, size: it.out.size, name: it.out.name };
       sendStats.count++;
       sendStats.current = null;
       scheduleUpdate(it);
@@ -544,7 +589,7 @@ async function sendAll() {
 }
 
 async function saveLocal() {
-  const needsWork = queue.some((it) => !(it.out && it.outKey === keyFor(it)));
+  const needsWork = queue.some((it) => !(it.out && !it.out.stub && it.outKey === keyFor(it)));
   if (needsWork) {
     const ok = await compressAll();
     if (!ok) return;
@@ -617,6 +662,7 @@ link.addEventListener('rx-done', (e) => {
   const th = thumbFor(file, kind, !isMobile);
   r.url = th.url;
   r.el.querySelector('.thumb').innerHTML = th.html;
+  if (th.lazyImage) fillSmallThumb(file, r.el.querySelector('.thumb'));
   const bar = r.el.querySelector('.bar');
   bar.className = 'bar done';
   bar.firstElementChild.style.width = '100%';
@@ -640,8 +686,17 @@ link.addEventListener('rx-done', (e) => {
 });
 
 // ───────── 이벤트 연결 ─────────
+// iPhone 은 큰 동영상을 고르는 동안 메모리가 부족하면 페이지를 강제로 다시 불러옴.
+// 선택 창을 여는 순간 표시해 두고, 다시 열렸을 때 남아 있으면 안내를 띄움.
+const PICK_FLAG = 'fmt-picking';
+for (const id of ['fileInput', 'anyFileInput']) {
+  $(id).addEventListener('click', () => sessionStorage.setItem(PICK_FLAG, String(Date.now())));
+  $(id).addEventListener('cancel', () => sessionStorage.removeItem(PICK_FLAG));
+}
+
 for (const id of ['fileInput', 'anyFileInput']) {
   $(id).addEventListener('change', (e) => {
+    sessionStorage.removeItem(PICK_FLAG);
     addFiles(e.target.files);
     e.target.value = '';
     maybeAutoSend();
@@ -721,7 +776,10 @@ $('joinCode').addEventListener('input', (e) => {
 $('startHostBtn').addEventListener('click', startHost);
 $('offlineBtn').addEventListener('click', () => showView('main'));
 $('backBtn').addEventListener('click', () => showView('pair'));
-$('disconnectBtn').addEventListener('click', () => link.disconnect());
+$('disconnectBtn').addEventListener('click', () => {
+  sessionStorage.removeItem('fmt-join');
+  link.disconnect();
+});
 
 window.addEventListener('beforeunload', (e) => {
   if (busy || currentRecv) {
@@ -734,7 +792,15 @@ window.addEventListener('beforeunload', (e) => {
 writeForm();
 updateButtons();
 
+const pickedAt = +sessionStorage.getItem(PICK_FLAG);
+sessionStorage.removeItem(PICK_FLAG);
+if (pickedAt && Date.now() - pickedAt < 30 * 60 * 1000) {
+  $('notice').hidden = false;
+}
+$('noticeClose').addEventListener('click', () => { $('notice').hidden = true; });
+
 const hashCode = (location.hash.match(/c=(\d{6})/) || [])[1];
+const rejoinCode = sessionStorage.getItem('fmt-join');
 if (hashCode) {
   // QR 코드로 열림 → 바로 연결
   history.replaceState(null, '', location.pathname + location.search);
@@ -742,6 +808,12 @@ if (hashCode) {
   $('startHostBtn').hidden = false;
   $('joinCode').value = hashCode;
   doJoin(hashCode);
+} else if (rejoinCode) {
+  // 페이지가 다시 열림 → 이전 연결로 자동 재연결
+  $('hostArea').hidden = true;
+  $('startHostBtn').hidden = false;
+  $('joinCode').value = rejoinCode;
+  doJoin(rejoinCode);
 } else if (!isMobile) {
   startHost();
 } else {
